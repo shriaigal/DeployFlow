@@ -1,0 +1,13 @@
+groups:
+  - name: deployflow
+    rules:
+      - alert: ApplicationDown
+        expr: probe_success{job="app-http-probe"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "{{ $labels.instance }} is not responding"}
+      - alert: ContainerHighMemory
+        expr: container_memory_working_set_bytes{name!=""} / container_spec_memory_limit_bytes{name!=""} > 0.9 and container_spec_memory_limit_bytes{name!=""} > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.name }} is using >90% of its memory limit"}

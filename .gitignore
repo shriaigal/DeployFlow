@@ -1,0 +1,15 @@
+.env
+*.db
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+dist/
+*.pem
+*.tfstate*
+.terraform/
+storage/uploads/*
+storage/source_code/*
+storage/build_artifacts/*
+!storage/**/.gitkeep
