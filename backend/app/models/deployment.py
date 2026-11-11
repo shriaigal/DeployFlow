@@ -23,6 +23,25 @@ class Deployment(Base):
     __table_args__ = (UniqueConstraint("project_id", "version"),)
 
 
+
+class DeploymentArtifact(Base):
+    __tablename__ = "deployment_artifacts"
+
+    id: Mapped[uuid.UUID] = pk()
+
+    deployment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("deployments.id", ondelete="CASCADE"),
+        index=True,
+    )
+
+    artifact_type: Mapped[str] = mapped_column(String(32))
+    storage_path: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+
+    created_at: Mapped[datetime] = ts()
+
+
 class DeploymentStage(Base):
     __tablename__ = "deployment_stages"
     id: Mapped[uuid.UUID] = pk()

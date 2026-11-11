@@ -21,6 +21,7 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 WORKDIR /workspace
 
 COPY --chown=builder:builder runner.py /home/builder/runner.py
+COPY --chown=builder:builder dependency_installer.py /home/builder/dependency_installer.py
 
 USER builder
 

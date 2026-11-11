@@ -13,3 +13,7 @@ storage/uploads/*
 storage/source_code/*
 storage/build_artifacts/*
 !storage/**/.gitkeep
+
+# Environment secrets and local backups
+.env
+*.backup

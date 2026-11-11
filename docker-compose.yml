@@ -76,6 +76,8 @@ services:
       STORAGE_DIR: /srv/storage
       DEPLOY_MODE: ${DEPLOY_MODE:-simulated}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      RUNNER_AGENT_URL: http://host.docker.internal:8765
+      RUNNER_AGENT_TOKEN: ${DEPLOYFLOW_RUNNER_TOKEN:?Runner token is required}
     volumes:
       - storage:/srv/storage
       - build_staging:/srv/build_staging
@@ -89,6 +91,14 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  dependency-proxy:
+    image: ubuntu/squid:latest
+    volumes:
+      - ./dependency-proxy/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - dependency_egress
+      - dependency_internal
+    restart: unless-stopped
 
   build-runner:
     build:
@@ -177,3 +187,13 @@ volumes:
   promdata: {}
   grafanadata: {}
   jenkinsdata: {}
+
+networks:
+  dependency_egress:
+    driver: bridge
+  dependency_internal:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
