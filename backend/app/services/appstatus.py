@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Deployment, DeploymentStage
 
-DEPLOY_STAGES = {"deploy", "health_verification", "live_url", "monitoring_registration"}
+DEPLOY_STAGES = {"runtime_deployment", "health_verification", "live_url", "monitoring_registration"}
 
 
 def latest_deployment(db: Session, project_id):

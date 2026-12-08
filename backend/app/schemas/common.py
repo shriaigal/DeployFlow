@@ -47,6 +47,7 @@ class DeploymentOut(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     stages: list[StageOut] = []
+    public_url: str | None = None
 
 
 class LogOut(BaseModel):

@@ -1,0 +1,9 @@
+{
+  "name": "angular-fixture",
+  "scripts": {
+    "build": "ng build"
+  },
+  "dependencies": {
+    "@angular/core": "^17.3.0"
+  }
+}

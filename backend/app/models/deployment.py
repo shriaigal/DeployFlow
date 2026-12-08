@@ -15,7 +15,8 @@ class Deployment(Base):
     version: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual|webhook|upload|rollback
-    mode: Mapped[str] = mapped_column(String(12), default="simulated")  # simulated|aws
+    mode: Mapped[str] = mapped_column(String(12), default="docker")  # docker|aws
+    skip_tests: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     commit_sha: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = ts()
     started_at: Mapped[datetime | None] = ts_null()
@@ -115,4 +116,7 @@ class DeploymentEnvironment(Base):
     restart_policy: Mapped[str] = mapped_column(String(24), default="unless-stopped")
     env_vars_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     public_url: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    container_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    container_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    host_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     __table_args__ = (UniqueConstraint("project_id", "name"),)

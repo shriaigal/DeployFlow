@@ -1,0 +1,25 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    nginx \
+    curl \
+    wget \
+    sqlite3 \
+    libpq5 \
+    ca-certificates \
+    && rm -rf /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Node.js 22 and npm from node:22-bookworm-slim
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# Pre-install common production server runners & fallback libraries
+RUN pip install --no-cache-dir uvicorn fastapi gunicorn flask flask-cors requests setuptools wheel
+
+RUN mkdir -p /usr/share/nginx/html /etc/nginx/conf.d /app

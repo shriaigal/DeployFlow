@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, Bell, Boxes, FileText, LayoutDashboard, LogOut, Menu, Moon, Rocket, Settings, ShieldCheck, Sun, Waypoints, X } from "lucide-react";
+import { Activity, Bell, Boxes, FileText, LayoutDashboard, LogOut, Menu, Moon, Rocket, Settings, ShieldCheck, Sun, Terminal, Waypoints, X } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useTheme } from "../../context/ThemeContext";
 import { notificationsApi } from "../../services/endpoints";
@@ -9,6 +9,7 @@ import { cx } from "../common/ui";
 const NAV = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
   { to: "/applications", label: "Applications", icon: Boxes },
+  { to: "/development", label: "Development Environment", icon: Terminal },
   { to: "/deployments", label: "Deployments", icon: Rocket },
   { to: "/monitoring", label: "Monitoring", icon: Activity },
   { to: "/api-health", label: "API Health", icon: Waypoints },

@@ -1,12 +1,22 @@
-# Core stack:        docker compose up --build      (postgres, redis, backend, frontend)
-# UI: http://localhost:5173   API docs: http://localhost:8000/docs
-# + monitoring:      docker compose --profile monitoring up --build
-# + Jenkins:         docker compose --profile ci up --build
-# Jenkins and the monitoring stack are optional because they use a lot of RAM.
+
+# Core stack:
+#   docker compose up --build
+#
+# Optional monitoring:
+#   docker compose --profile monitoring up --build
+#
+# Optional Jenkins:
+#   docker compose --profile ci up --build
+#
 # The host Docker socket is deliberately NOT mounted anywhere.
+
 name: deployflow
 
 services:
+
+  # --------------------------------------------------
+  # INITIALIZATION
+  # --------------------------------------------------
 
   staging-init:
     image: alpine:3.21
@@ -16,27 +26,39 @@ services:
       - build_staging:/staging
     restart: "no"
 
+  # --------------------------------------------------
+  # DATABASE
+  # --------------------------------------------------
+
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-deployflow}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-deployflow}
-    volumes: [pgdata:/var/lib/postgresql/data]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test:
+        - CMD-SHELL
+        - pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}
       interval: 5s
       timeout: 3s
       retries: 10
 
   redis:
     image: redis:7-alpine
-    volumes: [redisdata:/data]
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # --------------------------------------------------
+  # FASTAPI BACKEND
+  # --------------------------------------------------
 
   backend:
     build: ./backend
@@ -48,23 +70,36 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       BACKEND_URL: ${BACKEND_URL:-http://localhost:8000}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
-      DEPLOY_MODE: ${DEPLOY_MODE:-simulated}
+      DEPLOY_MODE: ${DEPLOY_MODE:-docker}
       LOG_RESET_LINKS: ${LOG_RESET_LINKS:-false}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       STORAGE_DIR: /srv/storage
-    volumes: [storage:/srv/storage]
-    ports: ["8001:8000"]
+    volumes:
+      - storage:/srv/storage
+    ports:
+      - "8001:8000"
     depends_on:
-      postgres: {condition: service_healthy}
-      redis: {condition: service_healthy}
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"
       interval: 10s
       timeout: 5s
       retries: 6
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
+  # --------------------------------------------------
+  # EXISTING DEPLOYMENT WORKER
+  # --------------------------------------------------
 
   worker:
     build: ./backend
@@ -74,7 +109,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       STORAGE_DIR: /srv/storage
-      DEPLOY_MODE: ${DEPLOY_MODE:-simulated}
+      DEPLOY_MODE: ${DEPLOY_MODE:-docker}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
       RUNNER_AGENT_URL: http://host.docker.internal:8765
       RUNNER_AGENT_TOKEN: ${DEPLOYFLOW_RUNNER_TOKEN:?Runner token is required}
@@ -91,6 +126,41 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # --------------------------------------------------
+  # MONITORING SCHEDULER
+  # --------------------------------------------------
+
+  monitoring-beat:
+    build: ./backend
+    command:
+    - celery
+    - -A
+    - app.workers.celery_app:celery_app
+    - beat
+    - --loglevel=info
+    - --schedule=/tmp/celerybeat-schedule
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-deployflow}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-deployflow}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      STORAGE_DIR: /srv/storage
+      DEPLOY_MODE: ${DEPLOY_MODE:-docker}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # --------------------------------------------------
+  # DEPENDENCY PROXY
+  # --------------------------------------------------
+
   dependency-proxy:
     image: ubuntu/squid:latest
     volumes:
@@ -100,12 +170,17 @@ services:
       - dependency_internal
     restart: unless-stopped
 
+  # --------------------------------------------------
+  # ISOLATED BUILD RUNNER
+  # --------------------------------------------------
+
   build-runner:
     build:
       context: ./build-runner
       dockerfile: Dockerfile
     image: deployflow-build-runner:latest
-    profiles: ["build"]
+    profiles:
+      - build
     read_only: true
     tmpfs:
       - /tmp:size=128m,noexec,nosuid
@@ -120,34 +195,47 @@ services:
       - no-new-privileges:true
     restart: "no"
 
+  # --------------------------------------------------
+  # FRONTEND
+  # --------------------------------------------------
 
   frontend:
     build:
       context: ./frontend
       args:
-        # Baked into the bundle at build time and used by the BROWSER, so it must be reachable from the host.
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
-    ports: ["5174:80"]
+    ports:
+      - "5174:80"
     depends_on:
-      backend: {condition: service_healthy}
+      backend:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
       interval: 15s
       timeout: 3s
       retries: 5
 
+  # --------------------------------------------------
+  # OPTIONAL MONITORING STACK
+  # --------------------------------------------------
+
   prometheus:
-    profiles: [monitoring]
+    profiles:
+      - monitoring
     image: prom/prometheus:v2.55.1
     volumes:
       - ./monitoring/prometheus:/etc/prometheus:ro
       - ./monitoring/alerts:/etc/prometheus/alerts:ro
       - promdata:/prometheus
-    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
-    ports: ["127.0.0.1:9090:9090"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=7d"
+    ports:
+      - "127.0.0.1:9090:9090"
 
   grafana:
-    profiles: [monitoring]
+    profiles:
+      - monitoring
     image: grafana/grafana:11.3.1
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
@@ -155,13 +243,15 @@ services:
     volumes:
       - grafanadata:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-    ports: ["127.0.0.1:3000:3000"]
-    depends_on: [prometheus]
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
 
   cadvisor:
-    profiles: [monitoring]
+    profiles:
+      - monitoring
     image: gcr.io/cadvisor/cadvisor:v0.49.1
-    # cAdvisor needs read-only host mounts to read container stats; it never gets the Docker socket.
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
@@ -169,15 +259,28 @@ services:
       - /var/lib/docker/:/var/lib/docker:ro
 
   blackbox:
-    profiles: [monitoring]
+    profiles:
+      - monitoring
     image: prom/blackbox-exporter:v0.25.0
-    volumes: [./monitoring/exporters/blackbox.yml:/etc/blackbox_exporter/config.yml:ro]
+    volumes:
+      - ./monitoring/exporters/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+
+  # --------------------------------------------------
+  # OPTIONAL JENKINS
+  # --------------------------------------------------
 
   jenkins:
-    profiles: [ci]
+    profiles:
+      - ci
     image: jenkins/jenkins:lts-jdk17
-    volumes: [jenkinsdata:/var/jenkins_home]
-    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - jenkinsdata:/var/jenkins_home
+    ports:
+      - "127.0.0.1:8080:8080"
+
+# --------------------------------------------------
+# PERSISTENT VOLUMES
+# --------------------------------------------------
 
 volumes:
   pgdata: {}
@@ -188,9 +291,14 @@ volumes:
   grafanadata: {}
   jenkinsdata: {}
 
+# --------------------------------------------------
+# NETWORKS
+# --------------------------------------------------
+
 networks:
   dependency_egress:
     driver: bridge
+
   dependency_internal:
     driver: bridge
     internal: true

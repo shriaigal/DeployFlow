@@ -20,7 +20,9 @@ ALLOWED_MIME = {"application/zip", "application/x-zip-compressed", "application/
 
 
 def _status_for(analysis: dict) -> str:
-    return "ready" if analysis.get("confidence") in ("high", "medium") and analysis.get("template") else "needs_configuration"
+    if analysis.get("status") == "unsupported" or analysis.get("confidence") == "low" or analysis.get("template") is None:
+        return "needs_configuration"
+    return "ready"
 
 
 @router.post("/zip", status_code=201)

@@ -14,8 +14,13 @@ monitoring, logs and security reports per user.
 | Auth: register, login, refresh rotation, logout, profile update, change password, forgot/reset password | Done, tested |
 | Protected routes, dark/light theme, responsive layout, toasts, confirm dialogs | Done |
 | Applications: create (GitHub URL or ZIP), list, details, edit, delete, status, env selection, framework override | Done, tested |
-| Environment variables: encrypted, write-only, masked | Done, tested |
-| Deployments: history, details, pipeline view, logs viewer (polling), redeploy | Done; **execution not built** |
+| Development Environment: VS Code-style IDE workspace | Done, tested |
+| - Project Explorer: directory tree, create/rename/delete files & folders, file & content search, copy path | Done, tested |
+| - Code Editor: Monaco editor, tabs, syntax highlighting, zoom, word wrap, debounced auto-save & Ctrl+S, external change conflict detection | Done, tested |
+| - Integrated Terminal: xterm.js, PTY shell, multiple tabs, workspace confinement, process stop (SIGINT), resize, live WebSockets | Done, tested |
+| - Centralized Environment Config: dev/testing/prod environments, encrypted storage, masked secrets, template comparison against .env.example, apply & import | Done, tested |
+| Environment variables: encrypted, write-only, masked, centralized per environment | Done, tested |
+| Deployments: history, details, pipeline view, logs viewer (polling), redeploy, local container runtime deployment | Done, tested |
 | Rollback | UI present; API returns 501 (not implemented) |
 | Dashboard, Monitoring, API Health (CRUD + history), Logs (app/build/deployment/system), Security reports | Done against real stored data; collectors/scanners that produce data are **not built** |
 | GitHub tab | Shows real server status; **App install flow not implemented**, repos are recorded as `unlinked` |

@@ -20,10 +20,12 @@ class Settings(BaseSettings):
     max_upload_mb: int = 50
     max_extracted_mb: int = 300
     max_zip_entries: int = 5000
-    deploy_mode: str = "simulated"  # simulated | aws
+    deploy_mode: str = "docker"  # docker | simulated | aws
     encryption_key: str = ""  # Fernet key; if empty one is derived from JWT_SECRET_KEY
     log_reset_links: bool = False  # dev only: no e-mail provider yet, so log the reset link
     reset_token_minutes: int = 60
+    runner_agent_url: str = "http://host.docker.internal:8765"
+    runner_agent_token: str = ""
 
 
 @lru_cache

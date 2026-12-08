@@ -5,7 +5,7 @@ from app.core.config import get_settings
 from app.models import Deployment, DeploymentStage, Project
 
 STAGE_NAMES = ["source_checkout", "source_analysis", "dependency_install", "testing", "build",
-               "docker_image", "security_scan", "ecr_push", "deploy", "health_verification",
+               "docker_image", "security_scan", "runtime_deployment", "health_verification",
                "live_url", "monitoring_registration"]
 
 

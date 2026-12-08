@@ -31,6 +31,8 @@ class Project(Base):
     detected_language: Mapped[str | None] = mapped_column(String(32), nullable=True)
     detected_framework: Mapped[str | None] = mapped_column(String(32), nullable=True)
     detected_config: Mapped[dict | None] = mapped_column(JsonType, nullable=True)
+    build_plan: Mapped[dict | None] = mapped_column(JsonType, nullable=True)
+    skip_tests: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     workspace_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = ts()
     __table_args__ = (UniqueConstraint("user_id", "name"),)

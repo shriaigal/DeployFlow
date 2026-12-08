@@ -12,8 +12,11 @@ dist/
 storage/uploads/*
 storage/source_code/*
 storage/build_artifacts/*
+storage/temp/*
 !storage/**/.gitkeep
 
 # Environment secrets and local backups
 .env
 *.backup
+backups/
+*.zip

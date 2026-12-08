@@ -30,7 +30,7 @@ class ProjectCreate(BaseModel):
     source_type: Literal["github"] = "github"
     repository: RepositoryIn
     environment: Env = "dev"
-    framework: Literal["fastapi", "flask", "django", "node", "react-vite", "maven", "gradle"] | None = None
+    framework: str | None = None
 
     _v = field_validator("name")(_name)
 
@@ -39,7 +39,7 @@ class ProjectUpdate(BaseModel):
     name: str | None = None
     description: str | None = Field(default=None, max_length=500)
     environment: Env | None = None
-    framework: Literal["fastapi", "flask", "django", "node", "react-vite", "maven", "gradle"] | None = None
+    framework: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -73,3 +73,5 @@ class ProjectOut(BaseModel):
     app_status: str = "not_deployed"
     latest_deployment_id: uuid.UUID | None = None
     latest_deployment_version: int | None = None
+    build_plan: dict | None = None
+    skip_tests: bool = False

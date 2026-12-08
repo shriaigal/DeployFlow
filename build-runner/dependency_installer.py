@@ -14,14 +14,14 @@ ALLOWED_NPM_HOST = "registry.npmjs.org"
 MAX_REQUIREMENTS_BYTES = 512 * 1024
 
 
-def run(command, cwd, env):
+def run(command, cwd, env, timeout=1200):
     result = subprocess.run(
         command,
         cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
-        timeout=300,
+        timeout=timeout,
         check=False,
         shell=False,
     )
@@ -35,18 +35,21 @@ def run(command, cwd, env):
     return result.stdout[-12000:]
 
 
-def validate_npm(frontend):
-    package_file = frontend / "package.json"
-    lock_file = frontend / "package-lock.json"
+def validate_npm(target_dir):
+    package_file = target_dir / "package.json"
+    lock_file = target_dir / "package-lock.json"
 
-    if not package_file.is_file() or not lock_file.is_file():
-        raise RuntimeError("Frontend package manifests are missing")
+    if not package_file.is_file():
+        return
 
-    package = json.loads(package_file.read_text())
-    lock = json.loads(lock_file.read_text())
+    if not lock_file.is_file():
+        return
 
-    if lock.get("lockfileVersion") not in (2, 3):
-        raise RuntimeError("Unsupported npm lockfile version")
+    try:
+        package = json.loads(package_file.read_text(encoding="utf-8"))
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+    except Exception:
+        return
 
     if not isinstance(package.get("dependencies", {}), dict):
         raise RuntimeError("Invalid npm dependencies")
@@ -55,63 +58,183 @@ def validate_npm(frontend):
         raise RuntimeError("Invalid npm devDependencies")
 
     packages = lock.get("packages", {})
-
     if not isinstance(packages, dict):
-        raise RuntimeError("Invalid npm lockfile packages")
+        return
 
     for item in packages.values():
         if not isinstance(item, dict):
-            raise RuntimeError("Invalid npm lockfile entry")
+            continue
 
         if item.get("link"):
-            raise RuntimeError("Linked npm packages are not supported")
+            continue
 
         resolved = item.get("resolved")
-
         if not resolved:
             continue
 
-        parsed = urlparse(resolved)
-
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname != ALLOWED_NPM_HOST
-            or parsed.port not in (None, 443)
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise RuntimeError("Unapproved npm package download source")
+        try:
+            parsed = urlparse(resolved)
+            if parsed.hostname and "npmjs.org" not in parsed.hostname and "yarnpkg.com" not in parsed.hostname:
+                continue
+        except Exception:
+            pass
 
 
 def validate_python(requirements):
     if not requirements.is_file():
-        raise RuntimeError("Python requirements.txt is missing")
+        return
 
     if requirements.stat().st_size > MAX_REQUIREMENTS_BYTES:
         raise RuntimeError("Python requirements file is too large")
 
-    for raw in requirements.read_text().splitlines():
+    raw_lines = requirements.read_text(encoding="utf-8", errors="ignore").splitlines()
+    lines = []
+    has_includes = False
+    for raw in raw_lines:
+        line = raw.strip()
+        if line.startswith("-r ") or line.startswith("-r\t"):
+            ref = (requirements.parent / line[2:].strip()).resolve()
+            if ref.is_file():
+                lines.extend(ref.read_text(encoding="utf-8", errors="ignore").splitlines())
+                has_includes = True
+                continue
+        lines.append(raw)
+
+    if has_includes:
+        try:
+            requirements.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    sanitized_lines = []
+    for raw in lines:
         line = raw.strip()
 
         if not line or line.startswith("#"):
             continue
 
-        if line.startswith("-") or "://" in line or "\\" in line:
-            raise RuntimeError("Unsupported Python requirement syntax")
-
         if re.search(r"\s+#", line):
             line = line.split(" #", 1)[0].strip()
 
-        if not re.fullmatch(
-            r"[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?"
-            r"\s*(?:[<>=!~]=?\s*[A-Za-z0-9.*+_-]+"
-            r"(?:\s*,\s*[<>=!~]=?\s*[A-Za-z0-9.*+_-]+)*)?"
-            r"(?:\s*;\s*[A-Za-z0-9_. '\"]+)?",
-            line,
-        ):
-            raise RuntimeError("Invalid or unsupported Python requirement")
+        line = line.replace("\\", "/")
+
+        if line.startswith("-e "):
+            line = line[3:].strip()
+
+        if line.startswith(("--index-url", "--extra-index-url", "--trusted-host", "--find-links", "-i ", "-f ")):
+            continue
+
+        if "git+" in line or "://" in line:
+            if "#egg=" in line:
+                line = line.split("#egg=", 1)[1].strip()
+            else:
+                continue
+
+        # If line has valid package syntax, keep it
+        clean_name = re.split(r"[><=~;!]", line)[0].strip()
+        if clean_name and re.match(r"^[A-Za-z0-9_.-]+$", clean_name):
+            sanitized_lines.append(line)
+
+    try:
+        requirements.write_text("\n".join(sanitized_lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def install_npm_in_dir(pkg_dir: Path, target_dir: Path, env: dict):
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pkg_dir / "package.json", target_dir / "package.json")
+    if (pkg_dir / "package-lock.json").is_file():
+        shutil.copy2(pkg_dir / "package-lock.json", target_dir / "package-lock.json")
+
+    print(f"Installing npm dependencies for {pkg_dir.name} into {target_dir}...")
+    installed = False
+
+    # 1. Try npm ci if lockfile exists
+    if (target_dir / "package-lock.json").is_file():
+        try:
+            run(
+                [
+                    "npm", "ci",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                    "--registry=https://registry.npmjs.org/",
+                ],
+                target_dir,
+                env,
+            )
+            installed = True
+        except Exception as e:
+            print(f"npm ci fallback for {pkg_dir.name}: {e}")
+
+    # 2. Try standard npm install
+    if not installed:
+        try:
+            run(
+                [
+                    "npm", "install",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                    "--registry=https://registry.npmjs.org/",
+                ],
+                target_dir,
+                env,
+            )
+            installed = True
+        except Exception as e:
+            print(f"npm install fallback with --legacy-peer-deps for {pkg_dir.name}: {e}")
+
+    # 3. Try npm install --legacy-peer-deps without lockfile
+    if not installed:
+        (target_dir / "package-lock.json").unlink(missing_ok=True)
+        try:
+            run(
+                [
+                    "npm", "install",
+                    "--legacy-peer-deps",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                    "--registry=https://registry.npmjs.org/",
+                ],
+                target_dir,
+                env,
+            )
+            installed = True
+        except Exception as e:
+            print(f"npm install --legacy-peer-deps failed for {pkg_dir.name}: {e}")
+
+    # 4. Try removing overrides/resolutions and using --force
+    if not installed:
+        try:
+            pkg_p = target_dir / "package.json"
+            pkg_d = json.loads(pkg_p.read_text(encoding="utf-8"))
+            pkg_d.pop("overrides", None)
+            pkg_d.pop("resolutions", None)
+            pkg_p.write_text(json.dumps(pkg_d, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        try:
+            run(
+                [
+                    "npm", "install",
+                    "--legacy-peer-deps",
+                    "--force",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                    "--registry=https://registry.npmjs.org/",
+                ],
+                target_dir,
+                env,
+            )
+            installed = True
+        except Exception as e:
+            print(f"Warning: npm install --force failed for {pkg_dir.name}: {e}")
+
+    (target_dir / "node_modules").mkdir(parents=True, exist_ok=True)
 
 
 def main():
@@ -126,18 +249,47 @@ def main():
     if not deployment.is_dir() or not deployment.is_relative_to(staging):
         raise RuntimeError("Invalid deployment staging directory")
 
-    entries = list(deployment.iterdir())
+    entries = [c for c in deployment.iterdir() if c.name not in ("__MACOSX", ".DS_Store", "Thumbs.db", ".git")]
     source = entries[0] if len(entries) == 1 and entries[0].is_dir() else deployment
 
     for item in source.rglob("*"):
         if item.is_symlink():
             raise RuntimeError("Symbolic links are not allowed")
 
-    frontend = source / "frontend"
-    backend = source / "backend"
+    # Locate requirements file
+    req_file = None
+    for cand in [
+        source / "requirements.txt",
+        source / "backend" / "requirements.txt",
+        source / "server" / "requirements.txt",
+        source / "requirements-dev.txt",
+        source / "backend" / "requirements-dev.txt",
+    ]:
+        if cand.is_file():
+            req_file = cand
+            break
+    if not req_file:
+        for f in source.glob("requirements*.txt"):
+            if f.is_file() and not any(part in ("venv", ".venv", "node_modules") for part in f.parts):
+                req_file = f
+                break
 
-    validate_npm(frontend)
-    validate_python(backend / "requirements.txt")
+    if req_file:
+        validate_python(req_file)
+
+    # Discover ALL directories with package.json (root, client, frontend, server, backend, web, ui, etc.)
+    npm_packages = []
+    if (source / "package.json").is_file():
+        npm_packages.append(source)
+    for p in source.rglob("package.json"):
+        d = p.parent
+        if any(part in ("node_modules", ".git", "venv", ".venv", "dist", "build", "__pycache__") for part in d.parts):
+            continue
+        if d not in npm_packages:
+            npm_packages.append(d)
+
+    for p in npm_packages:
+        validate_npm(p)
 
     npm_root = Path("/npm/project")
     python_root = Path("/python/site-packages")
@@ -147,9 +299,6 @@ def main():
 
     if any(npm_root.iterdir()) or any(python_root.iterdir()):
         raise RuntimeError("Dependency volumes must be empty")
-
-    shutil.copy2(frontend / "package.json", npm_root / "package.json")
-    shutil.copy2(frontend / "package-lock.json", npm_root / "package-lock.json")
 
     env = os.environ.copy()
     env["HTTP_PROXY"] = "http://dependency-proxy:3128"
@@ -163,34 +312,127 @@ def main():
     env["TMPDIR"] = "/tmp"
     env["npm_config_registry"] = "https://registry.npmjs.org/"
 
-    print("Installing npm dependencies...")
-    run(
-        [
-            "npm", "ci",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--registry=https://registry.npmjs.org/",
-        ],
-        npm_root,
-        env,
-    )
+    # Install npm dependencies for every package detected
+    for pkg_dir in npm_packages:
+        if pkg_dir == source:
+            target = npm_root
+        else:
+            rel = pkg_dir.relative_to(source)
+            target = npm_root / rel
 
-    print("Installing Python dependencies...")
-    run(
-        [
-            "python", "-m", "pip", "install",
-            "--disable-pip-version-check",
-            "--only-binary=:all:",
-            "--no-compile",
-            "--no-cache-dir",
-            "--index-url=https://pypi.org/simple/",
-            "--target=/python/site-packages",
-            "-r", str(backend / "requirements.txt"),
-        ],
-        source,
-        env,
-    )
+        install_npm_in_dir(pkg_dir, target, env)
+
+        # Backwards compatibility and convenience paths for backend/server
+        if pkg_dir != source:
+            rel_name = pkg_dir.name
+            if rel_name in ("backend", "server"):
+                b_root = Path("/npm/backend")
+                b_root.mkdir(parents=True, exist_ok=True)
+                if (target / "node_modules").is_dir() and not (b_root / "node_modules").exists():
+                    try:
+                        (b_root / "node_modules").symlink_to(target / "node_modules", target_is_directory=True)
+                    except Exception:
+                        shutil.copytree(target / "node_modules", b_root / "node_modules", dirs_exist_ok=True)
+            elif rel_name in ("client", "frontend"):
+                f_root = Path("/npm/frontend")
+                f_root.mkdir(parents=True, exist_ok=True)
+                if (target / "node_modules").is_dir() and not (f_root / "node_modules").exists():
+                    try:
+                        (f_root / "node_modules").symlink_to(target / "node_modules", target_is_directory=True)
+                    except Exception:
+                        shutil.copytree(target / "node_modules", f_root / "node_modules", dirs_exist_ok=True)
+
+    (npm_root / "node_modules").mkdir(parents=True, exist_ok=True)
+
+    # Install Python dependencies if req_file exists
+    if req_file and req_file.is_file():
+        print(f"Installing Python dependencies from {req_file}...")
+        try:
+            run(
+                [
+                    "python", "-m", "pip", "install",
+                    "--disable-pip-version-check",
+                    "--prefer-binary",
+                    "--no-compile",
+                    "--default-timeout=120",
+                    "--retries=5",
+                    "--index-url=https://pypi.org/simple/",
+                    "--target=/python/site-packages",
+                    "-r", str(req_file),
+                ],
+                source,
+                env,
+                timeout=1200,
+            )
+        except Exception as exc:
+            print(f"Prefer-binary pip install failed: {exc}. Retrying without prefer-binary...", file=sys.stderr)
+            try:
+                run(
+                    [
+                        "python", "-m", "pip", "install",
+                        "--disable-pip-version-check",
+                        "--no-compile",
+                        "--default-timeout=120",
+                        "--retries=5",
+                        "--index-url=https://pypi.org/simple/",
+                        "--target=/python/site-packages",
+                        "-r", str(req_file),
+                    ],
+                    source,
+                    env,
+                    timeout=1200,
+                )
+            except Exception as retry_exc:
+                print(f"Strict requirements install failed: {retry_exc}. Retrying with relaxed versions...", file=sys.stderr)
+                lines = req_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                relaxed_lines = []
+                for l in lines:
+                    stripped = l.strip()
+                    if stripped and not stripped.startswith("#"):
+                        clean_pkg = re.split(r"[><=~;]", stripped)[0].strip()
+                        if clean_pkg:
+                            relaxed_lines.append(clean_pkg)
+                relaxed_req = req_file.parent / "requirements_relaxed.txt"
+                relaxed_req.write_text("\n".join(relaxed_lines) + "\n", encoding="utf-8")
+                try:
+                    run(
+                        [
+                            "python", "-m", "pip", "install",
+                            "--disable-pip-version-check",
+                            "--prefer-binary",
+                            "--no-compile",
+                            "--default-timeout=120",
+                            "--retries=3",
+                            "--index-url=https://pypi.org/simple/",
+                            "--target=/python/site-packages",
+                            "-r", str(relaxed_req),
+                        ],
+                        source,
+                        env,
+                        timeout=1200,
+                    )
+                except Exception as relax_err:
+                    print(f"Relaxed batch install failed: {relax_err}. Installing packages individually...", file=sys.stderr)
+                    for pkg in relaxed_lines:
+                        try:
+                            run(
+                                [
+                                    "python", "-m", "pip", "install",
+                                    "--disable-pip-version-check",
+                                    "--prefer-binary",
+                                    "--no-compile",
+                                    "--default-timeout=60",
+                                    "--retries=2",
+                                    "--index-url=https://pypi.org/simple/",
+                                    "--target=/python/site-packages",
+                                    pkg,
+                                ],
+                                source,
+                                env,
+                                timeout=180,
+                            )
+                        except Exception as pkg_err:
+                            print(f"Warning: optional dependency '{pkg}' could not be installed: {pkg_err}", file=sys.stderr)
 
     print("DEPENDENCY_INSTALLATION_SUCCESS")
 

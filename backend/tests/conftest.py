@@ -7,7 +7,16 @@ os.environ.update({
     "STORAGE_DIR": _tmp,
     "GITHUB_WEBHOOK_SECRET": "whsec_test",
     "DATABASE_URL": "sqlite://",
+    "REDIS_URL": "memory://",
 })
+
+from unittest.mock import MagicMock
+from app.workers.celery_app import celery_app
+celery_app.conf.update(
+    broker_url="memory://",
+    result_backend=None,
+    task_always_eager=False,
+)
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -18,6 +27,12 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 from app.core.db import enable_sqlite_fk, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def mock_celery_delay(monkeypatch):
+    from app.workers import tasks
+    monkeypatch.setattr(tasks.process_deployment, "delay", MagicMock())
 
 
 @pytest.fixture()

@@ -39,13 +39,13 @@ def test_deployments_isolated_and_queued_only(client, alice, bob):
     assert d.status_code == 202
     body = d.json()
     assert body["status"] == "queued" and body["version"] == 1
-    assert len(body["stages"]) == 12 and all(s["status"] == "pending" for s in body["stages"])
+    assert len(body["stages"]) == 11 and all(s["status"] == "pending" for s in body["stages"])
     # Bob cannot deploy, read, or list Alice's deployments
     assert client.post("/api/v1/deployments", json={"project_id": pid}, headers=hb).status_code == 404
     assert client.get(f"/api/v1/deployments/{body['id']}", headers=hb).status_code == 404
     assert client.get(f"/api/v1/deployments/{body['id']}/logs", headers=hb).status_code == 404
     assert client.get("/api/v1/deployments", headers=hb).json()["total"] == 0
-    assert client.post(f"/api/v1/deployments/{body['id']}/rollback", headers=ha).status_code == 501
+    assert client.post(f"/api/v1/deployments/{body['id']}/rollback", headers=ha).status_code == 409
     assert client.post("/api/v1/deployments", json={"project_id": pid}, headers=ha).json()["version"] == 2
 
 

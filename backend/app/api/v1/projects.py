@@ -103,3 +103,29 @@ def delete_project(project_id: uuid.UUID, request: Request, user: User = Depends
         if base in target.parents:  # only ever delete inside the storage dir
             shutil.rmtree(target, ignore_errors=True)
     return Response(status_code=204)
+
+
+@router.get("/{project_id}/plan")
+def get_project_plan(project_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    p = get_owned_project(db, user, project_id)
+    if p.build_plan:
+        return p.build_plan
+    if p.workspace_path and Path(p.workspace_path).is_dir():
+        from app.services.analyzer import analyze
+        res = analyze(Path(p.workspace_path))
+        p.build_plan = res.get("build_plan", res)
+        db.commit()
+        return p.build_plan
+    return {"status": "unsupported", "notes": ["No build plan available yet. Upload project source code."]}
+
+
+@router.put("/{project_id}/plan")
+def update_project_plan(project_id: uuid.UUID, body: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    p = get_owned_project(db, user, project_id)
+    current = dict(p.build_plan or {})
+    current.update(body)
+    p.build_plan = current
+    if "skip_tests" in body:
+        p.skip_tests = bool(body["skip_tests"])
+    db.commit()
+    return p.build_plan

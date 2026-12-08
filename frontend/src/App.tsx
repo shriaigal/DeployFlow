@@ -19,6 +19,7 @@ import SecurityPage from "./pages/security/SecurityPage";
 import SecurityReportPage from "./pages/security/SecurityReportPage";
 import NotificationsPage from "./pages/notifications/NotificationsPage";
 import SettingsPage from "./pages/settings/SettingsPage";
+import DevelopmentPage from "./pages/development/DevelopmentPage";
 
 export default function App() {
   return (
@@ -34,6 +35,8 @@ export default function App() {
           <Route path="applications/new" element={<CreateApplicationPage />} />
           <Route path="applications/:id" element={<ApplicationDetailsPage />} />
           <Route path="applications/:id/edit" element={<EditApplicationPage />} />
+          <Route path="development" element={<DevelopmentPage />} />
+          <Route path="dev-environment" element={<Navigate to="/development" replace />} />
           <Route path="deployments" element={<DeploymentsPage />} />
           <Route path="deployments/:id" element={<DeploymentDetailsPage />} />
           <Route path="monitoring" element={<MonitoringPage />} />

@@ -2,7 +2,9 @@ import re
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit, urlunsplit
 
+from app.models import DeploymentEnvironment
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
@@ -54,11 +56,33 @@ def _stats(db: Session, project_id, endpoint_id=None, hours=24):
     n = len(rows)
     times = [r.response_ms for r in rows if r.response_ms is not None]
     last = rows[0] if rows else None
-    return {"checks": n, "failures": sum(1 for r in rows if not r.ok),
-            "uptime_percent": round(100 * sum(1 for r in rows if r.ok) / n, 2) if n else None,
-            "avg_response_ms": round(sum(times) / len(times), 1) if times else None,
-            "last_checked_at": last.checked_at if last else None, "last_ok": last.ok if last else None,
-            "last_status_code": last.status_code if last else None}, rows
+
+    # Extended response time stats
+    min_ms = round(min(times), 1) if times else None
+    max_ms = round(max(times), 1) if times else None
+    avg_ms = round(sum(times) / len(times), 1) if times else None
+    sorted_times = sorted(times)
+    p95_ms = round(sorted_times[int(len(sorted_times) * 0.95)], 1) if len(sorted_times) >= 2 else avg_ms
+    p99_ms = round(sorted_times[int(len(sorted_times) * 0.99)], 1) if len(sorted_times) >= 2 else avg_ms
+
+    ok_count = sum(1 for r in rows if r.ok)
+    fail_count = sum(1 for r in rows if not r.ok)
+
+    return {
+        "checks": n,
+        "failures": fail_count,
+        "uptime_percent": round(100 * ok_count / n, 2) if n else None,
+        "avg_response_ms": avg_ms,
+        "min_response_ms": min_ms,
+        "max_response_ms": max_ms,
+        "p95_response_ms": p95_ms,
+        "p99_response_ms": p99_ms,
+        "successful_checks": ok_count,
+        "failed_checks": fail_count,
+        "last_checked_at": last.checked_at if last else None,
+        "last_ok": last.ok if last else None,
+        "last_status_code": last.status_code if last else None,
+    }, rows
 
 
 def _ep(db, project, eid) -> ApiEndpoint:
@@ -73,23 +97,61 @@ def _ep_out(e: ApiEndpoint, stats=None):
             "enabled": e.enabled, "stats": stats}
 
 
+def _container_info(db: Session, project_id, environment: str):
+    """Get container info for a project."""
+    env = db.scalar(
+        select(DeploymentEnvironment).where(
+            DeploymentEnvironment.project_id == project_id,
+            DeploymentEnvironment.name == environment,
+        )
+    )
+    if not env:
+        return None
+    return {
+        "container_id": env.container_id,
+        "container_name": env.container_name,
+        "host_port": env.host_port,
+        "public_url": env.public_url,
+        "container_status": "running" if env.container_id else None,
+    }
+
+
 @router.get("/overview")
 def overview(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     items = []
     for p in db.scalars(select(Project).where(Project.user_id == user.id).order_by(Project.name)):
         st, _ = _stats(db, p.id)
-        items.append({"project_id": p.id, "name": p.name, "app_status": status_of(db, latest_deployment(db, p.id)),
-                      **st})
-    return {"projects": items,
-            "collectors": {"note": "Metric collectors (Prometheus/cAdvisor ingestion) are not implemented yet; "
-                                   "series appear only if data exists in monitoring_metrics."}}
+        container = _container_info(db, p.id, p.environment)
+        items.append({
+            "project_id": p.id,
+            "name": p.name,
+            "environment": p.environment,
+            "app_status": status_of(db, latest_deployment(db, p.id)),
+            "container": container,
+            **st,
+        })
+
+    has_metrics = db.scalar(select(MonitoringMetric.id).limit(1)) is not None
+    note = ("Metric collectors are active and collecting container data."
+            if has_metrics
+            else "Metric collectors (container stats) are active; data appears after first deployment.")
+
+    return {"projects": items, "collectors": {"note": note}}
 
 
 @router.get("/projects/{project_id}")
 def project_monitoring(project_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     p = get_owned_project(db, user, project_id)
     st, _ = _stats(db, p.id)
-    return {"project_id": p.id, "name": p.name, "app_status": status_of(db, latest_deployment(db, p.id)), **st}
+    container = _container_info(db, p.id, p.environment)
+    return {
+        "project_id": p.id,
+        "name": p.name,
+        "environment": p.environment,
+        "app_status": status_of(db, latest_deployment(db, p.id)),
+        "container": container,
+        **st,
+    }
 
 
 @router.get("/projects/{project_id}/metrics")
@@ -169,3 +231,115 @@ def endpoint_checks(project_id: uuid.UUID, endpoint_id: uuid.UUID, hours: int = 
     return {"endpoint": _ep_out(e, st),
             "checks": [{"t": r.checked_at, "ok": r.ok, "status_code": r.status_code, "response_ms": r.response_ms,
                         "error": r.error} for r in reversed(rows[:500])]}
+
+
+class MonitoringTargetIn(BaseModel):
+    public_url: str = Field(min_length=1, max_length=300)
+
+
+def validate_monitoring_url(value: str) -> str:
+    value = value.strip()
+
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError
+
+        if not hostname or parsed.username or parsed.password:
+            raise ValueError
+
+        if parsed.query or parsed.fragment:
+            raise ValueError
+
+        if parsed.port and not (1 <= parsed.port <= 65535):
+            raise ValueError
+
+        # Reject URL paths containing traversal components.
+        if ".." in parsed.path.split("/"):
+            raise ValueError
+
+        return urlunsplit((
+            parsed.scheme.lower(),
+            parsed.netloc,
+            parsed.path.rstrip("/"),
+            "",
+            "",
+        ))
+
+    except ValueError:
+        raise HTTPException(
+            status_code=422,
+            detail="Enter a valid HTTP or HTTPS application URL."
+        ) from None
+
+
+@router.get("/projects/{project_id}/target")
+def get_monitoring_target(
+    project_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = get_owned_project(db, user, project_id)
+
+    environment = db.scalar(
+        select(DeploymentEnvironment).where(
+            DeploymentEnvironment.project_id == project.id,
+            DeploymentEnvironment.name == project.environment,
+        )
+    )
+
+    return {
+        "project_id": project.id,
+        "environment": project.environment,
+        "public_url": environment.public_url if environment else None,
+        "configured": bool(environment and environment.public_url),
+    }
+
+
+@router.put("/projects/{project_id}/target")
+def update_monitoring_target(
+    project_id: uuid.UUID,
+    body: MonitoringTargetIn,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = get_owned_project(db, user, project_id)
+
+    public_url = validate_monitoring_url(body.public_url)
+
+    environment = db.scalar(
+        select(DeploymentEnvironment).where(
+            DeploymentEnvironment.project_id == project.id,
+            DeploymentEnvironment.name == project.environment,
+        )
+    )
+
+    if environment is None:
+        environment = DeploymentEnvironment(
+            project_id=project.id,
+            name=project.environment,
+        )
+        db.add(environment)
+
+    environment.public_url = public_url
+
+    audit(
+        db,
+        user.id,
+        "monitoring.target.update",
+        "project",
+        project.id,
+        request.client.host if request.client else None,
+    )
+
+    db.commit()
+
+    return {
+        "project_id": project.id,
+        "environment": project.environment,
+        "public_url": environment.public_url,
+        "configured": True,
+    }

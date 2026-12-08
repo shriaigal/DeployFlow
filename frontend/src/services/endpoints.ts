@@ -52,6 +52,8 @@ export const monitoringApi = {
   editEndpoint: (id: string, eid: string, b: { method: string; path: string; interval_seconds: number; enabled: boolean }) => d<T.ApiEndpoint>(api.put(`/monitoring/projects/${id}/endpoints/${eid}`, b)),
   deleteEndpoint: (id: string, eid: string) => api.delete(`/monitoring/projects/${id}/endpoints/${eid}`),
   checks: (id: string, eid: string, hours: number) => d<T.EndpointChecks>(api.get(`/monitoring/projects/${id}/endpoints/${eid}/checks`, { params: { hours } })),
+  target: (id: string) => d<T.MonitoringTarget>(api.get(`/monitoring/projects/${id}/target`)),
+  setTarget: (id: string, public_url: string) => d<T.MonitoringTarget>(api.put(`/monitoring/projects/${id}/target`, { public_url })),
 };
 
 export const logsApi = {
@@ -70,4 +72,72 @@ export const settingsApi = {
   prefs: () => d<T.NotificationPrefs>(api.get("/settings/notifications")),
   savePrefs: (b: T.NotificationPrefs) => d<T.NotificationPrefs>(api.put("/settings/notifications", b)),
   github: () => d<T.GithubStatus>(api.get("/github/status")),
+};
+
+export const workspaceApi = {
+  projects: () => d<T.WorkspaceProject[]>(api.get("/workspace/projects")),
+  tree: (projectId: string, maxDepth = 6) =>
+    d<{ project_id: string; project_name: string; workspace_root: string; tree: T.FileNode }>(
+      api.get(`/workspace/${projectId}/tree`, { params: { max_depth: maxDepth } })
+    ),
+  file: (projectId: string, path: string) =>
+    d<T.FileContent>(api.get(`/workspace/${projectId}/file`, { params: { path } })),
+  saveFile: (
+    projectId: string,
+    b: { path: string; content: string; last_known_mtime?: number | null; force?: boolean }
+  ) => d<T.SaveFileResult>(api.put(`/workspace/${projectId}/file`, b)),
+  createFile: (projectId: string, b: { path: string; content?: string }) =>
+    d<{ success: boolean; path: string; name: string }>(api.post(`/workspace/${projectId}/file`, b)),
+  createDirectory: (projectId: string, b: { path: string }) =>
+    d<{ success: boolean; path: string; name: string }>(api.post(`/workspace/${projectId}/directory`, b)),
+  rename: (projectId: string, b: { old_path: string; new_path: string }) =>
+    d<{ success: boolean; old_path: string; new_path: string }>(api.post(`/workspace/${projectId}/rename`, b)),
+  deleteItem: (projectId: string, path: string) =>
+    d<{ success: boolean; path: string }>(api.delete(`/workspace/${projectId}/item`, { params: { path } })),
+  search: (projectId: string, q: string, type: "name" | "content" | "all" = "all") =>
+    d<{ query: string; total: number; results: T.SearchResult[] }>(
+      api.get(`/workspace/${projectId}/search`, { params: { q, type } })
+    ),
+};
+
+export const terminalApi = {
+  createSession: (projectId: string) =>
+    d<T.TerminalSessionInfo>(api.post("/terminal/sessions", { project_id: projectId })),
+  listSessions: (projectId?: string) =>
+    d<T.TerminalSessionInfo[]>(api.get("/terminal/sessions", { params: qs({ project_id: projectId }) })),
+  getSession: (sessionId: string) =>
+    d<T.TerminalSessionInfo>(api.get(`/terminal/sessions/${sessionId}`)),
+  resize: (sessionId: string, cols: number, rows: number) =>
+    d<{ status: string }>(api.post(`/terminal/sessions/${sessionId}/resize`, { cols, rows })),
+  stop: (sessionId: string) =>
+    d<{ status: string }>(api.post(`/terminal/sessions/${sessionId}/stop`)),
+  close: (sessionId: string) =>
+    d<{ status: string }>(api.delete(`/terminal/sessions/${sessionId}`)),
+};
+
+export const envConfigApi = {
+  list: (projectId: string, env?: string) =>
+    d<{ environment: string; available_environments: string[]; variables: T.EnvVariableItem[] }>(
+      api.get(`/projects/${projectId}/env`, { params: qs({ environment: env }) })
+    ),
+  set: (
+    projectId: string,
+    b: { name: string; value: string; enabled?: boolean; environment?: string }
+  ) => api.put(`/projects/${projectId}/env`, b),
+  reveal: (projectId: string, name: string, env?: string) =>
+    d<{ name: string; value: string; enabled: boolean }>(
+      api.post(`/projects/${projectId}/env/reveal`, { name, environment: env })
+    ),
+  delete: (projectId: string, name: string, env?: string) =>
+    api.delete(`/projects/${projectId}/env/${name}`, { params: qs({ environment: env }) }),
+  template: (projectId: string, env?: string) =>
+    d<T.TemplateComparison>(api.get(`/projects/${projectId}/env/template`, { params: qs({ environment: env }) })),
+  applyToWorkspace: (projectId: string, env?: string, overwrite = true) =>
+    d<{ success: boolean; message: string; file_path: string }>(
+      api.post(`/projects/${projectId}/env/apply-to-workspace`, { environment: env, overwrite })
+    ),
+  importFromWorkspace: (projectId: string, env?: string) =>
+    d<{ success: boolean; imported_count: number; total_variables: number; environment: string }>(
+      api.post(`/projects/${projectId}/env/import-from-workspace`, null, { params: qs({ environment: env }) })
+    ),
 };

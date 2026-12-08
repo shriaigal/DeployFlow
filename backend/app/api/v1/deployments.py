@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_owned_project
 from app.core.db import get_db
-from app.models import BuildLog, Deployment, DeploymentStage, User
+from app.models import BuildLog, Deployment, DeploymentEnvironment, DeploymentStage, User
 from app.schemas.common import DeploymentCreate, DeploymentOut, LogOut, Page, StageOut
 from app.services.deployments import create_deployment
 from app.workers.tasks import process_deployment
@@ -25,14 +25,22 @@ def _out(db: Session, dep: Deployment) -> DeploymentOut:
                         .order_by(DeploymentStage.position)).all()
     out = DeploymentOut.model_validate(dep)
     out.stages = [StageOut.model_validate(x) for x in stages]
+    env = db.scalar(select(DeploymentEnvironment).where(DeploymentEnvironment.project_id == dep.project_id))
+    if env and env.public_url:
+        out.public_url = env.public_url
     return out
 
 
 @router.post("", response_model=DeploymentOut, status_code=202)
 def trigger(body: DeploymentCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     project = get_owned_project(db, user, body.project_id)
-    if project.status not in ("ready", "created"):
-        raise HTTPException(409, f"Project is '{project.status}'; resolve configuration before deploying")
+    if project.status in ("uploading",):
+        raise HTTPException(409, "Project upload is still in progress. Please wait.")
+    if project.status == "needs_configuration":
+        raise HTTPException(409, "Project needs configuration before deployment")
+    if project.status != "ready":
+        project.status = "ready"
+        db.flush()
 
     dep = create_deployment(db, project, "manual")
     db.commit()
@@ -69,7 +77,24 @@ def logs(deployment_id: uuid.UUID, level: str | None = None, user: User = Depend
     return db.scalars(q.order_by(BuildLog.created_at)).all()
 
 
-@router.post("/{deployment_id}/rollback", status_code=501)
+@router.post("/{deployment_id}/rollback", status_code=202)
 def rollback(deployment_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _owned(db, user, deployment_id)
-    raise HTTPException(501, "Rollback requires the deployment worker (Stage 2) and is not implemented yet")
+    dep = _owned(db, user, deployment_id)
+
+    if dep.status != "successful":
+        raise HTTPException(409, "Only a successful deployment can be rolled back")
+
+    # Find the project
+    from app.models import Project
+    project = db.get(Project, dep.project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+
+    # Create a new deployment with rollback trigger
+    new_dep = create_deployment(db, project, "rollback", commit_sha=dep.commit_sha)
+    db.commit()
+    db.refresh(new_dep)
+
+    process_deployment.delay(str(new_dep.id))
+
+    return _out(db, new_dep)

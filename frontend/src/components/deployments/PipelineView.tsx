@@ -6,7 +6,7 @@ import { cx } from "../common/ui";
 const LABELS: Record<string, string> = {
   source_checkout: "Source checkout", source_analysis: "Source code analysis", dependency_install: "Dependency installation",
   testing: "Testing", build: "Application build", docker_image: "Docker image build", security_scan: "Security scanning",
-  ecr_push: "ECR image push", deploy: "AWS deployment", health_verification: "Health verification",
+  runtime_deployment: "Local runtime deployment", health_verification: "Health verification",
   live_url: "Live URL", monitoring_registration: "Monitoring registration",
 };
 const ICON = {
